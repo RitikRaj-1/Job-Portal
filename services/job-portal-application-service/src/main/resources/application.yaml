@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: job-portal-application-service
+
+  config:
+    import: optional:configserver:http://localhost:8888
+
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: 3000
+            readTimeout: 10000
+          job-portal-ai-service:
+            connectTimeout: 3000
+            readTimeout: 20000
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
