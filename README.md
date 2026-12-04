@@ -32,7 +32,7 @@ Call the stack through the gateway on port **5000**. The other ports are the ser
 | Eureka | `cloud/job-portal-service-registry` | `job-portal-service-registry` | 8761 | — |
 | Config server | `cloud/job-portal-config-server` | `job-portal-config-server` | 8888 | — |
 
-Kafka listens on `localhost:9092`. Inside Compose, services use `kafka:9092`. Postgres user is `postgres`. The config server reads [job-portal-config](https://github.com/RitikRaj-1/job-portal-config).
+From the IDE, Kafka is `localhost:9094`. Containers still use `kafka:9092`. Postgres user is `postgres`. The config server reads [job-portal-config](https://github.com/RitikRaj-1/job-portal-config).
 
 ## Prerequisites
 
