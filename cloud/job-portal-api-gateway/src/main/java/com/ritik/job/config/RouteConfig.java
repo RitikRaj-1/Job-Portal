@@ -9,10 +9,15 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.function.HandlerFilterFunction;
 import org.springframework.web.servlet.function.RequestPredicates;
 import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerRequest;
 import org.springframework.web.servlet.function.ServerResponse;
+
+import java.time.Duration;
+
+import static org.springframework.cloud.gateway.server.mvc.filter.Bucket4jFilterFunctions.rateLimit;
 
 @Configuration
 public class RouteConfig {
@@ -27,6 +32,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> authRoutes() {
     return GatewayRouterFunctions.route("auth-routes")
       .route(RequestPredicates.path("/auth/**"), HandlerFunctions.http())
+      .filter(rateLimit(10, Duration.ofMinutes(1), request -> "auth:" + request.servletRequest().getRemoteAddr()))
       .filter(LoadBalancerFilterFunctions.lb("job-portal-user-service"))
       .build();
   }
@@ -35,6 +41,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> adminRoutes() {
     return GatewayRouterFunctions.route("admin-routes")
       .route(RequestPredicates.path("/api/admin/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-user-service"))
       .before(this::jwtAuthFilter)
       .before(request -> requireRole(request, "ROLE_ADMIN"))
@@ -53,6 +60,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> userServiceRoutes() {
     return GatewayRouterFunctions.route("user-service-routes")
       .route(RequestPredicates.path("/api/users/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-user-service"))
       .before(this::jwtAuthFilter)
       .build();
@@ -62,6 +70,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> companyServiceRoutes() {
     return GatewayRouterFunctions.route("company-service-routes")
       .route(RequestPredicates.path("/api/companies/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-company-service"))
       .before(this::jwtAuthFilter)
       .build();
@@ -74,6 +83,7 @@ public class RouteConfig {
         .or(RequestPredicates.path("/api/job-categories"))
         .or(RequestPredicates.path("/api/job-skills"))
         .or(RequestPredicates.path("/api/job-tag")), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-job-service"))
       .before(this::jwtAuthFilter)
       .build();
@@ -83,6 +93,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> applicationServiceRoutes() {
     return GatewayRouterFunctions.route("application-service-routes")
       .route(RequestPredicates.path("/api/applications/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-application-service"))
       .before(this::jwtAuthFilter)
       .build();
@@ -92,6 +103,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> resumeServiceRoutes() {
     return GatewayRouterFunctions.route("resume-service-routes")
       .route(RequestPredicates.path("/api/resumes/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-resume-service"))
       .before(this::jwtAuthFilter)
       .build();
@@ -101,6 +113,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> preferenceServiceRoutes() {
     return GatewayRouterFunctions.route("preference-service-routes")
       .route(RequestPredicates.path("/api/preferences/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-preferences"))
       .before(this::jwtAuthFilter)
       .build();
@@ -110,6 +123,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> aiServiceRoutes() {
     return GatewayRouterFunctions.route("ai-service-routes")
       .route(RequestPredicates.path("/api/ai/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-ai-service"))
       .before(this::jwtAuthFilter)
       .build();
@@ -119,6 +133,7 @@ public class RouteConfig {
   public RouterFunction<ServerResponse> notificationServiceRoutes() {
     return GatewayRouterFunctions.route("notification-service-routes")
       .route(RequestPredicates.path("/api/notification/**"), HandlerFunctions.http())
+      .filter(userRateLimit())
       .filter(LoadBalancerFilterFunctions.lb("job-portal-notification-service"))
       .before(this::jwtAuthFilter)
       .build();
@@ -146,5 +161,22 @@ public class RouteConfig {
       .header("X-user-Email", email)
       .header("X-User-Role", authorities)
       .build();
+  }
+
+  private HandlerFilterFunction<ServerResponse, ServerResponse> userRateLimit() {
+    return rateLimit(c -> c.setCapacity(60)
+      .setPeriod(Duration.ofMinutes(1))
+      .setKeyResolver(this::userKey));
+  }
+
+  private String userKey(ServerRequest request) {
+    String header = request.headers().firstHeader(JwtConstant.JWT_HEADER);
+    if(header != null && header.startsWith(JwtConstant.TOKEN_PREFIX)) {
+      String token = header.substring(JwtConstant.TOKEN_PREFIX.length());
+      if(jwtUtil.isTokenValid(token)) {
+        return "user:" + jwtUtil.extractUserId(token);
+      }
+    }
+    return "ip:" + request.servletRequest().getRemoteAddr();
   }
 }

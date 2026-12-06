@@ -4,6 +4,65 @@ A job marketplace split into Spring Boot services. Job seekers keep a resume, sa
 
 Java 21, Spring Boot 4.0.9, Spring Cloud 2025.1.1. Each business service has its own PostgreSQL database. Services find each other through Eureka and call each other with OpenFeign. Shared configuration comes from a Spring Cloud Config server.
 
+## Architecture
+
+Clients talk only to the gateway. The gateway checks the JWT, applies the Redis rate limit, and routes through Eureka. The application, job, and preferences services call other services with OpenFeign. Those calls sit behind a Resilience4j circuit breaker. Application emails are Kafka events, consumed by the notification service.
+
+```mermaid
+flowchart TB
+  client[Browser or API client]
+
+  subgraph edge [Edge]
+    gateway[API gateway :5000<br/>JWT and Redis rate limit]
+  end
+
+  redis[(Redis :6379)]
+  eureka[Eureka :8761]
+  config[Config server :8888]
+  kafka[(Kafka<br/>IDE :9094 / Compose :9092)]
+
+  client --> gateway
+  gateway --> redis
+  gateway -.-> eureka
+  gateway -.-> config
+
+  subgraph feign [OpenFeign with circuit breaker]
+    application[Application :5005]
+    job[Job :5003]
+    preferences[Preferences :5006]
+  end
+
+  subgraph direct [No outbound Feign calls]
+    user[User :5001]
+    company[Company :5002]
+    resume[Resume :5004]
+    ai[AI :5010]
+    notification[Notification :5007]
+  end
+
+  gateway --> user
+  gateway --> company
+  gateway --> job
+  gateway --> resume
+  gateway --> application
+  gateway --> preferences
+  gateway --> ai
+  gateway --> notification
+
+  application --> user
+  application --> company
+  application --> job
+  application --> resume
+  application --> ai
+  job --> company
+  preferences --> job
+
+  application --> kafka
+  kafka --> notification
+```
+
+Every running service registers with Eureka and imports configuration from the config server. User, company, job, resume, application, preferences, and notification each have their own Postgres database, on host ports 5433 through 5439. The AI service has no database. The other AI routes, such as resume summaries and job descriptions, are called by the frontend through `/api/ai/**`. Only cover-letter generation and screening are called by the application service.
+
 ## Repository layout
 
 | Path | What it is |
@@ -49,7 +108,7 @@ copy .env.example .env
 copy .env.example docker\.env
 ```
 
-The root `.env` is loaded when you start a service from the IDE or Maven. Compose reads `docker/.env`. A variable already set in the environment wins over the file.
+Each service `main` method calls `LocalDotenvLoader.load()` before Spring starts. The loader walks up from the working directory and reads the root `.env`, including when IntelliJ runs the service with DevTools. Compose reads `docker/.env`. A non-blank environment variable or system property wins over the file.
 
 | Variable | Purpose |
 | --- | --- |
@@ -105,9 +164,25 @@ Other gateway routes expect `Authorization: Bearer <token>`. The gateway forward
 
 `/api/admin/**` also requires `ROLE_ADMIN`.
 
+## Rate limiting
+
+The gateway limits requests with Bucket4j, and the buckets are stored in Redis. Every gateway instance that uses the same Redis shares one counter per caller. A rejected request returns **429** with `X-RateLimit-Remaining` and is not forwarded.
+
+| Route | Limit | Redis key |
+| --- | --- | --- |
+| `/auth/**` | 10 requests per minute | `auth:` plus the client IP |
+| Every other gateway route | 60 requests per minute | `user:` plus the user id from a valid token, otherwise `ip:` plus the client IP |
+
+From the IDE, the gateway uses `redis://localhost:6379`. Compose sets `RATE_LIMIT_REDIS_URI=redis://redis:6379` and starts Redis 7 on port 6379. Start Redis before the gateway:
+
+```powershell
+cd docker
+docker compose up redis
+```
+
 ## Run one service from the IDE
 
-Start the registry, then the config server, then the service you are changing. The root `.env` is picked up from the module directory. For the application or notification service, Kafka must be running. For anything that stores data, that service's Postgres database must be running. `docker compose up` on just those containers is enough when you do not want the whole stack.
+Start the registry, then the config server, then the service you are changing. Restart the service after a `.env` change so `LocalDotenvLoader.load()` runs again. For the gateway, Redis must be running. For the application or notification service, Kafka must be running. Use `localhost:9094` from the IDE. For anything that stores data, that service's Postgres database must be running. `docker compose up` on just those containers is enough when you do not want the whole stack.
 
 ## How requests move
 
@@ -119,7 +194,7 @@ OpenFeign clients live in `clients/` and use the Eureka name. A service depends 
 - The job service checks that the employer already has a company before a job can be created.
 - The preferences service checks that the job exists before it is saved.
 
-Those calls time out rather than hang: 3 seconds to connect and 10 seconds to read, with 20 seconds for the AI client. If a downstream call fails while reading an application back, the response still returns, with only the id filled in for the missing piece.
+Those calls time out rather than hang: 3 seconds to connect and 10 seconds to read, with 20 seconds for the AI client. The same three services enable `spring.cloud.openfeign.circuitbreaker.enabled` and depend on `spring-cloud-starter-circuitbreaker-resilience4j`. After repeated failures, Resilience4j opens the circuit and later calls fail fast instead of waiting on the down service. If a downstream call fails while reading an application back, the response still returns, with only the id filled in for the missing piece.
 
 Application events are published to Kafka:
 
